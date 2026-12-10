@@ -1,91 +1,172 @@
 import SwiftUI
 import WebKit
+import Network
+import UIKit
 
 @main struct SaveGarageApp: App {
-    var body: some Scene { WindowGroup { Home().preferredColorScheme(.dark) } }
+    var body: some Scene {
+        WindowGroup { Home().preferredColorScheme(.dark) }
+    }
 }
 
-func localURL(_ value: String) -> URL? {
-    let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let c = URLComponents(string: raw.contains("://") ? raw : "http://" + raw),
-          let host = c.host, c.user == nil, c.password == nil,
-          c.scheme == "http" || c.scheme == "https" else { return nil }
-    let p = host.split(separator: ".").compactMap { UInt8($0) }
-    guard p.count == 4, p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && (16...31).contains(p[1])) else { return nil }
-    return c.url
+final class LocalFiles: ObservableObject {
+    @Published private(set) var url: URL?
+    @Published private(set) var failure: String?
+    private let queue = DispatchQueue(label: "dev.savegarage.loopback")
+    private var listener: NWListener?
+    private let root = Bundle.main.url(forResource: "Web", withExtension: nil)
+
+    func start() {
+        guard listener == nil else { return }
+        guard let root = root, FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path) else {
+            failure = "Missing bundled editor resources"; return
+        }
+        do {
+            let p = NWParameters.tcp
+            p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            let l = try NWListener(using: p)
+            listener = l
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                DispatchQueue.main.async {
+                    switch state {
+                    case .ready:
+                        if let port = l?.port?.rawValue {
+                            self?.url = URL(string: "http://127.0.0.1:\(port)/")
+                        } else { self?.failure = "Local engine port unavailable" }
+                    case .failed(let e): self?.failure = e.localizedDescription
+                    default: break
+                    }
+                }
+            }
+            l.newConnectionHandler = { [weak self] c in
+                guard let self = self else { c.cancel(); return }
+                c.start(queue: self.queue)
+                self.receive(c, Data())
+            }
+            l.start(queue: queue)
+        } catch { failure = error.localizedDescription }
+    }
+    deinit { listener?.cancel() }
+
+    private func receive(_ c: NWConnection, _ prior: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, done, error in
+            guard let self = self, error == nil else { c.cancel(); return }
+            var bytes = prior
+            if let data = data { bytes.append(data) }
+            guard bytes.count <= 32768 else { c.cancel(); return }
+            if bytes.range(of: Data([13,10,13,10])) != nil {
+                self.serve(c, bytes)
+            } else if done { c.cancel() }
+            else { self.receive(c, bytes) }
+        }
+    }
+    private func serve(_ c: NWConnection, _ bytes: Data) {
+        guard let text = String(data: bytes, encoding: .utf8),
+              let line = text.components(separatedBy: "\r\n").first else { c.cancel(); return }
+        let pieces = line.split(separator: " ")
+        guard pieces.count == 3, pieces[0] == "GET",
+              let raw = pieces[1].split(separator: "?", maxSplits: 1).first,
+              let path = String(raw).removingPercentEncoding, path.hasPrefix("/"),
+              !path.contains("\\"), let root = root else {
+            send(c, status: "400 Bad Request", type: "text/plain", data: Data()); return
+        }
+        let parts = path.split(separator: "/")
+        guard !parts.contains(where: { $0 == "." || $0 == ".." }) else {
+            send(c, status: "403 Forbidden", type: "text/plain", data: Data()); return
+        }
+        let relative = parts.isEmpty ? "index.html" : parts.joined(separator: "/")
+        let file = root.appendingPathComponent(relative).standardizedFileURL
+        guard file.path.hasPrefix(root.standardizedFileURL.path + "/"),
+              let contents = try? Data(contentsOf: file) else {
+            send(c, status: "404 Not Found", type: "text/plain", data: Data()); return
+        }
+        let types = ["html":"text/html; charset=utf-8", "js":"text/javascript; charset=utf-8",
+                     "mjs":"text/javascript; charset=utf-8", "css":"text/css; charset=utf-8",
+                     "json":"application/json", "wasm":"application/wasm", "zip":"application/zip",
+                     "py":"text/plain; charset=utf-8", "txt":"text/plain; charset=utf-8"]
+        send(c, status: "200 OK", type: types[file.pathExtension] ?? "application/octet-stream", data: contents)
+    }
+    private func send(_ c: NWConnection, status: String, type: String, data: Data) {
+        let headers = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(data.count)\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; worker-src 'self' blob:; font-src 'self'; base-uri 'none'; form-action 'none'\r\n\r\n"
+        var response = Data(headers.utf8)
+        response.append(data)
+        c.send(content: response, completion: .contentProcessed { _ in c.cancel() })
+    }
 }
 
 struct Home: View {
-    @AppStorage("serverAddress") private var address = ""
-    @State private var target: URL?
-    @State private var error = ""
-    @State private var refresh = UUID()
+    @StateObject private var server = LocalFiles()
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button { target = nil } label: { Image(systemName: "gearshape.fill") }.accessibilityLabel("Settings")
-                Spacer(); Text("SAVE GARAGE").font(.headline).tracking(3); Spacer()
-                Button { refresh = UUID() } label: { Image(systemName: "arrow.clockwise") }.disabled(target == nil).accessibilityLabel("Reload")
-            }.padding().foregroundStyle(Color(red: 0.72, green: 0.54, blue: 1))
-            if let target {
-                Browser(url: target, error: $error).id(refresh)
-                if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.orange).padding(8) }
+        ZStack {
+            Color(red: 0.055, green: 0.045, blue: 0.085).ignoresSafeArea()
+            if let url = server.url {
+                LocalEditor(url: url)
+            } else if let error = server.failure {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle").font(.largeTitle)
+                    Text("تعذر تشغيل المحرك").font(.headline)
+                    Text(error).font(.caption)
+                }.padding()
             } else {
-                ScrollView { VStack(alignment: .leading, spacing: 20) {
-                    Image(systemName: "externaldrive.fill.badge.checkmark").font(.system(size: 56)).foregroundStyle(.purple)
-                    Text("اتصال بمحرك Save Garage").font(.title2.bold())
-                    Text("شغّل المحرك الأصلي على كمبيوترك ثم اتصل به من نفس الشبكة. هذه نسخة واجهة غير رسمية.").foregroundStyle(.secondary)
-                    TextField("192.168.1.20:7283", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).padding().background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                    Button { if let url = localURL(address) { error = ""; target = url } else { error = "أدخل عنوان IP محلي صحيح للكمبيوتر" } } label: { Text("اتصال / Connect").frame(maxWidth: .infinity).padding() }.buttonStyle(.borderedProminent).tint(.purple)
-                    if !error.isEmpty { Text(error).foregroundStyle(.orange) }
-                    Link("الموقع الرسمي / Official website", destination: URL(string: "https://savegarage.dev")!)
-                }.padding(24) }
+                VStack(spacing: 18) {
+                    ProgressView().tint(.purple)
+                    Text("جاري تشغيل المحرك المحلي")
+                }
             }
-        }.background(Color(red: 0.055, green: 0.045, blue: 0.085))
+        }.onAppear { server.start() }
     }
 }
 
-struct Browser: UIViewRepresentable {
+struct LocalEditor: UIViewRepresentable {
     let url: URL
-    @Binding var error: String
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
     func makeUIView(context: Context) -> WKWebView {
-        let view = WKWebView(); view.navigationDelegate = context.coordinator; view.uiDelegate = context.coordinator
-        view.allowsBackForwardNavigationGestures = true
-        view.load(URLRequest(url: url)); return view
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(context.coordinator, name: "exportSave")
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = UIColor(red: 0.055, green: 0.045, blue: 0.085, alpha: 1)
+        view.navigationDelegate = context.coordinator
+        view.load(URLRequest(url: url))
+        return view
     }
-    func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.parent = self }
-    class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-        var parent: Browser
-        init(_ parent: Browser) { self.parent = parent }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { parent.error = error.localizedDescription }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { parent.error = "" }
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if action.shouldPerformDownload { decisionHandler(.download); return }
-            if let u = action.request.url, ["http", "https"].contains(u.scheme ?? ""), u.host != parent.url.host {
-                if action.targetFrame?.isMainFrame != false { UIApplication.shared.open(u); decisionHandler(.cancel); return }
-            }
-            decisionHandler(.allow)
+    func updateUIView(_ view: WKWebView, context: Context) {}
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "exportSave")
+    }
+
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let u = action.request.url
+            decisionHandler(u?.scheme == "http" && u?.host == url.host && u?.port == url.port ? .allow : .cancel)
         }
-        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            let attachment = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().contains("attachment") ?? false
-            decisionHandler(attachment || !response.canShowMIMEType ? .download : .allow)
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "exportSave", message.frameInfo.isMainFrame,
+                  message.frameInfo.securityOrigin.host == "127.0.0.1",
+                  message.frameInfo.securityOrigin.port == (url.port ?? 0),
+                  let b64 = message.body as? String, b64.count <= 24000000,
+                  let bytes = Data(base64Encoded: b64), bytes.count <= 16 * 1024 * 1024,
+                  bytes.prefix(4) == Data("JSAV".utf8) else { return }
+            do {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let path = folder.appendingPathComponent("edited-save.jsav")
+                try bytes.write(to: path, options: .atomic)
+                DispatchQueue.main.async {
+                    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+                          var vc = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+                    while let next = vc.presentedViewController { vc = next }
+                    let share = UIActivityViewController(activityItems: [path], applicationActivities: nil)
+                    share.popoverPresentationController?.sourceView = vc.view
+                    share.popoverPresentationController?.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 1, height: 1)
+                    share.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: folder) }
+                    vc.present(share, animated: true)
+                }
+            } catch { print("Export error: \(error.localizedDescription)") }
         }
-        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
-        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
-        private var destinations: [ObjectIdentifier: URL] = [:]
-        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let path = dir.appendingPathComponent((suggestedFilename as NSString).lastPathComponent); destinations[ObjectIdentifier(download)] = path; completionHandler(path) } catch { completionHandler(nil) }
-        }
-        func downloadDidFinish(_ download: WKDownload) {
-            guard let path = destinations.removeValue(forKey: ObjectIdentifier(download)), let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }), var controller = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
-            while let next = controller.presentedViewController { controller = next }
-            let share = UIActivityViewController(activityItems: [path], applicationActivities: nil)
-            share.popoverPresentationController?.sourceView = controller.view
-            share.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
-            controller.present(share, animated: true)
-        }
-        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) { destinations.removeValue(forKey: ObjectIdentifier(download)); parent.error = error.localizedDescription }
     }
 }

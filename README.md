@@ -1,9 +1,8 @@
-# Save Garage iOS
-
-Unofficial iOS client for a locally hosted Save Garage engine. Requires a computer running the original engine; this is not a standalone save editor.
-
-Build: Actions > Build iOS IPA > Run workflow. The artifact is unsigned and must be signed before installation.
-
-[Arabic setup guide](ios/README-AR.md)
-
-Original project: https://github.com/NotHGM/save-garage
+# Save Garage iOS — Offline preview
+نسخة تجريبية غير رسمية في نفس المستودع. محرك Python داخل WebAssembly مضمّن في IPA ويعمل محليًا عبر loopback، دون كمبيوتر أو خادم خارجي أثناء الاستخدام.
+- استيراد JSAV مفكوك التشفير، قراءة وتعديل المحفظة والحساب البنكي والمدخرات في GTA VI، ثم تصدير نسخة منفصلة.
+- لا يدعم حتى الآن الاتصال المباشر بالسوني أو فك/إعادة تشفير صور PS5 أو واجهات بقية أنواع التعديلات. لا ترفع ناتج JSAV مباشرة إلى PS5.
+- البناء على GitHub Actions؛ الناتج غير موقع ويتطلب iLoader أو طريقة توقيع متوافقة. لم يختبر على جهاز حقيقي بعد.
+- النسخة الأصلية: https://github.com/NotHGM/save-garage/tree/1ce831edcaaba47e45a57733a44b97c83ffeb064
+- الأصل GPL-3.0 مع NOTICE؛ يجلب البناء محركه الأصلي من هذا الالتزام المثبت، ويضمّن المصدر والرخصة والإشعارات. تعديلات iOS تحت GPL-3.0.
+- Pyodide 0.27.7 مضمّن محليًا من npm أثناء البناء.

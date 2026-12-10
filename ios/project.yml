@@ -6,7 +6,11 @@ targets:
   SaveGarageIOS:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - path: App
+      - path: Web
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.savegarage.unofficial.ios
