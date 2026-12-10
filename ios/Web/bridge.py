@@ -59,3 +59,40 @@ def apply_file(changes_json):
     result, log = apply_bytes(Path("/input.jsav").read_bytes(), json.loads(changes_json))
     Path("/result.jsav").write_bytes(result)
     return json.dumps(log, ensure_ascii=False)
+
+import importlib
+import savedit
+TOOLS = {"guns":"guns","items":"items","garage":"garage","outfits":"outfits","barber":"barber","tattoos":"tattoos","consumables":"consumables","world":"world","player":"player","levels":"levels","growth":"growth","fog":"fog","teleport":"teleport","radio":"radio","contacts":"phonecontacts","compendium":"compendium","discovery":"discovery","challenges":"challenges","gyms":"gyms","activities":"activities","checklist":"checklist","robberies":"robberies","fencing":"fencing","activities2":"activities2","hoops":"hoops","vehicles":"vehicles_compendium","missedEvents":"socialposts","storyFixes":"storyfixes","tasks":"tasks","gangs":"gangs","sidemissions":"sidemissions","hideoutWatches":"hideoutwatches","heistPrep":"heistprep","collectibles":"collectibles2"}
+DIRECT = set("money ammo stats guns items removeItems gunGear removeClothing fixVariants consumables missingAmmo outfits outfitEditor equip storyHair barber tattoos nails fixInventory garage completion world raw".split())
+
+def inspect_tool(name):
+    b = checked(Path("/input.jsav").read_bytes())
+    if name == "money":
+        value = money.scan(b)
+    elif name == "ammo":
+        value = savedit.ammo(savedit.section(b, money.SEC_INV))
+    elif name == "stats":
+        value = savedit.stats_table(savedit.section(b, money.SEC_STAT))
+    elif name in TOOLS:
+        module = importlib.import_module(TOOLS[name])
+        reader = getattr(module, "read", None)
+        if not callable(reader):
+            raise ValueError("Reader needs an iOS adapter: " + name)
+        value = reader(b)
+    else:
+        raise ValueError("Unsupported reader")
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+def apply_full_file(payload):
+    edits = json.loads(payload)
+    if not isinstance(edits, dict) or not edits or set(edits) - DIRECT:
+        raise ValueError("Unsupported edit keys")
+    if "completion" in edits and (not isinstance(edits["completion"], dict) or set(edits["completion"]) - set(savedit.COMPLETION_KEYS)):
+        raise ValueError("Unsupported completion keys")
+    b = checked(Path("/input.jsav").read_bytes())
+    result, log = savedit.apply(b, edits)
+    checked(result)
+    if result == b:
+        raise ValueError("No changes produced")
+    Path("/result.jsav").write_bytes(result)
+    return json.dumps(log, ensure_ascii=False, default=str)
