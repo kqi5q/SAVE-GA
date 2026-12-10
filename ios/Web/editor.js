@@ -17,13 +17,13 @@ async function init(){
   }catch(e){status("تعذر تشغيل المحرك: "+String(e));}
 }
 $("file").addEventListener("change",async()=>{
-  const file=$("file").files[0]; $("panel").hidden=true; rows=[]; inputs=[]; $("items").replaceChildren(); $("log").hidden=true;
+  const file=$("file").files[0]; $("panel").hidden=true; $("advanced").hidden=true; rows=[]; inputs=[]; $("items").replaceChildren(); $("log").hidden=true;
   if(!file||!py)return;
   if(file.size>16*1024*1024){status("حجم الملف أكبر من 16 MB");return;}
   $("file").disabled=true;
   try{
     py.FS.writeFile("/input.jsav",new Uint8Array(await file.arrayBuffer()));
-    rows=JSON.parse(py.runPython("bridge.scan_file()"));
+    $("advanced").hidden=false; try { rows=JSON.parse(py.runPython("bridge.scan_file()")); } catch (_) { rows=[]; }
     for(const row of rows){
       const wrap=document.createElement("div");wrap.className="item";
       const label=document.createElement("label");label.textContent=(row.inv===0?"Lucia":row.inv===1?"Jason":"#"+row.inv)+" · "+(kinds[row.kind]||row.kind);
@@ -60,5 +60,23 @@ $("apply").addEventListener("click",()=>{
     status("تم إنشاء نسخة معدلة. احتفظ بالملف الأصلي.");
   }catch(e){status("لم يتم تعديل الملف الأصلي: "+String(e));}
   finally{$("apply").disabled=false;}
+});
+$("inspect").addEventListener("click",()=>{
+ try { py.globals.set("tool_name",$("tool").value); $("details").textContent=JSON.stringify(JSON.parse(py.runPython("bridge.inspect_tool(tool_name)")),null,2); }
+ catch(e){$("details").textContent=String(e);}
+});
+$("fullapply").addEventListener("click",()=>{
+ $("fullapply").disabled=true;
+ try {
+  const edits=JSON.parse($("editjson").value);
+  py.globals.set("full_json",JSON.stringify(edits));
+  const log=JSON.parse(py.runPython("bridge.apply_full_file(full_json)"));
+  const data=py.FS.readFile("/result.jsav"); if(data.length>16*1024*1024)throw Error("File too large"); let chunks=[];
+  for(let i=0;i<data.length;i+=32768)chunks.push(String.fromCharCode(...data.subarray(i,i+32768)));
+  if(!window.webkit?.messageHandlers?.exportSave)throw Error("iOS export bridge unavailable");
+  window.webkit.messageHandlers.exportSave.postMessage(btoa(chunks.join("")));
+  $("fullstatus").textContent=JSON.stringify(log,null,2);
+ }catch(e){$("fullstatus").textContent=String(e);}
+ finally{$("fullapply").disabled=false;}
 });
 init();
