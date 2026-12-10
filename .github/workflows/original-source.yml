@@ -1,0 +1,25 @@
+name: Package original Save Garage
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/original-source.yml']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retrieve complete original source
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 'https://codeload.github.com/NotHGM/save-garage/zip/1ce831edcaaba47e45a57733a44b97c83ffeb064' -o SaveGarage-Original.zip
+          unzip -tq SaveGarage-Original.zip
+          sha256sum SaveGarage-Original.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SaveGarage-Original-Complete
+          path: |
+            SaveGarage-Original.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
